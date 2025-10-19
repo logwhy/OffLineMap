@@ -74,6 +74,13 @@ class ErrorInput:
                 return (x, y)
             except:
                 pass
+        # 处理列表格式的字符串，如 "[117.0, 46.0]"
+        elif pos_str.startswith("[") and pos_str.endswith("]"):
+            try:
+                x, y = map(float, pos_str[1:-1].split(","))
+                return (x, y)
+            except:
+                pass
         return pos_str
 
     def set_type(self, error_type):

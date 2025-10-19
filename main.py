@@ -5,12 +5,15 @@ from map_display import MapDisplay
 from file_loader import FileLoader
 from error_input import ErrorInput
 from toolbar import Toolbar
+from login import LoginWindow, SERVER_URL
 import os
+import requests
 
 class SpatialQualityChecker:
-    def __init__(self, root):
+    def __init__(self, root, user_id):
         self.root = root
-        self.root.title("本地地图数据质量工具")
+        self.user_id = user_id
+        self.root.title("局域网地图数据质量工具")
         self.root.geometry("900x700")
 
         # 使用ttk主题美化
@@ -74,8 +77,8 @@ class SpatialQualityChecker:
 
         # 初始化变量
         self.current_file = None
-        self.current_errors = []
-        self.errors = []
+        self.current_errors = []  # 从服务器加载
+        self.errors = []  # 新增错误
         self.error_counter = 1
         self.is_error_loaded = False
         self.current_position = None
@@ -88,48 +91,60 @@ class SpatialQualityChecker:
         self.current_file = file_path
         self.clear_display()
         self.errors = []
-        # 注意：这里不重置error_counter，等加载错误文件后再设置
         self.map_display.display_data(file_path)
         # 更新信息栏
         self.data_file_label.config(text=os.path.basename(file_path))
         file_ext = os.path.splitext(file_path)[1].upper()[1:]
         self.doc_type_label.config(text=file_ext if file_ext else "未知")
 
-        # 自动静默加载对应的错误文件（如果存在）
-        error_file = os.path.splitext(file_path)[0] + "_errors.txt"
-        if os.path.exists(error_file):
-            self.load_error_file_silent(error_file)
-        else:
-            # 无错误文件，重置counter为1
-            self.error_counter = 1
+        # 记录日志：加载地图
+        self.log_action("loaded map", f"Loaded {file_path}")
 
-    def load_error_file(self):
-        if not self.current_file:
-            messagebox.showwarning("Warning", "Please load map data first!")
-            return
-        error_file = self.file_loader.load_error_file(self.current_file)
-        if not error_file:
-            return
-        self.current_errors = self.file_loader.parse_error_file(error_file)
-        self.update_error_counter()  # 更新counter
-        self.is_error_loaded = True
-        messagebox.showinfo("Success", f"Loaded {len(self.current_errors)} errors.")
-        self.error_input.update_error_list(self.current_errors + self.errors)
-        if self.map_display.canvas or self.map_display.text_display:
-            self.display_errors()
+        # 从服务器加载对应错误
+        self.load_errors_from_server()
 
-    def load_error_file_silent(self, error_file):
-        """静默加载错误文件，无弹窗"""
+        # 延迟显示错误标记
+        self.delayed_display_errors(100)  # 200ms延迟
+
+    def load_errors_from_server(self):
         try:
-            self.current_errors = self.file_loader.parse_error_file(error_file)
-            self.update_error_counter()  # 更新counter
-            self.is_error_loaded = True
-            self.error_input.update_error_list(self.current_errors + self.errors)
-            if self.map_display.canvas or self.map_display.text_display:
-                self.display_errors()
+            print("Loading errors for map_file:", self.current_file)
+            response = requests.get(f"{SERVER_URL}/load_errors", params={'map_file': self.current_file})
+            print("Response status:", response.status_code, "Content:", response.text)
+            if response.status_code == 200:
+                raw_errors = response.json()['errors']
+                # 确保位置数据格式正确
+                self.current_errors = []
+                for error in raw_errors:
+                    error_id, error_type, error_desc, position = error
+                    # 如果位置是列表，转换为元组
+                    if isinstance(position, list) and len(position) == 2:
+                        position = tuple(position)
+                    self.current_errors.append((error_id, error_type, error_desc, position))
+
+                print("Processed errors:", self.current_errors)
+                self.update_error_counter()
+                self.is_error_loaded = True
+                self.error_input.update_error_list(self.current_errors + self.errors)
+
+                # 确保地图显示组件已初始化，然后显示错误
+                if self.map_display.canvas or self.map_display.text_display:
+                    # 清除现有标记，然后重新显示所有错误
+                    self.map_display.clear_errors()
+                    self.display_errors()
+                else:
+                    print("Warning: No display available, attempting to reinitialize...")
+                    # 如果显示组件未初始化，重新显示地图数据
+                    if self.current_file:
+                        self.map_display.display_data(self.current_file)
+                        # 延迟一下确保显示组件完全初始化
+                        self.root.after(100, lambda: self.display_errors())
+            else:
+                self.error_counter = 1
         except Exception as e:
-            # 静默忽略错误
-            self.error_counter = 1  # 加载失败，重置为1
+            print("Load error:", str(e))
+            messagebox.showerror("Error", f"Failed to load errors from server: {str(e)}")
+            self.error_counter = 1
 
     def update_error_counter(self):
         """更新error_counter为现有最大ID + 1"""
@@ -144,6 +159,7 @@ class SpatialQualityChecker:
         self.error_input.set_position(position)
 
     def save_error(self, is_modify=False):
+        global all_errors
         error_type, error_desc = self.error_input.get_error_info()
         position = self.current_position or self.error_input.get_position()  # 支持手动输入位置
         if not error_type or not error_desc or not position:
@@ -164,11 +180,13 @@ class SpatialQualityChecker:
             self.errors.append((error_id, error_type, error_desc, position))
             self.error_counter += 1
         self.map_display.mark_error(position, self.error_counter - 1 if not is_modify else all_errors[self.selected_error_index][0])
-        self.save_errors()
+        self.save_errors_to_server()
         self.error_input.update_error_list(self.current_errors + self.errors)
         self.error_input.clear_entries()
         self.current_position = None
         self.selected_error_index = None
+        # 记录日志：保存错误
+        self.log_action("saved error", f"Saved/Modified error for {self.current_file}")
 
     def delete_error(self):
         if self.selected_error_index is not None:
@@ -176,7 +194,7 @@ class SpatialQualityChecker:
             del all_errors[self.selected_error_index]
             self.current_errors = all_errors[:len(self.current_errors) if len(all_errors) >= len(self.current_errors) else len(all_errors)]
             self.errors = all_errors[len(self.current_errors):]
-            self.save_errors()
+            self.save_errors_to_server()
             self.error_input.update_error_list(self.current_errors + self.errors)
             self.map_display.clear_errors()  # 清空标记并重新显示
             self.display_errors()
@@ -184,6 +202,8 @@ class SpatialQualityChecker:
             self.selected_error_index = None
             # 删除后，更新counter（但不重置，以保持连续）
             self.update_error_counter()
+            # 记录日志
+            self.log_action("deleted error", f"Deleted error for {self.current_file}")
 
     def select_error(self, index):
         self.selected_error_index = index
@@ -242,16 +262,42 @@ class SpatialQualityChecker:
             return
         self.toolbar.show_search_results(matched_errors)
 
-    def save_errors(self):
-        if not self.current_file:
-            return
-        error_file = os.path.splitext(self.current_file)[0] + "_errors.txt"
+    def save_errors_to_server(self):
         all_errors = self.current_errors + self.errors
-        with open(error_file, "w", encoding="utf-8") as f:
-            for error in all_errors:
-                error_id, error_type, error_desc, position = error
-                position_str = f"({position[0]},{position[1]})" if isinstance(position, tuple) else position
-                f.write(f"{error_id}|{error_type}|{error_desc}|{position_str}\n")
+        errors_data = []
+        for error_id, error_type, error_desc, position in all_errors:
+            # 统一位置格式：如果是元组转换为列表，如果是字符串保持原样
+            if isinstance(position, tuple):
+                position_data = [position[0], position[1]]
+            else:
+                position_data = position
+            errors_data.append({
+                'error_id': error_id,
+                'error_type': error_type,
+                'error_desc': error_desc,
+                'position': position_data
+            })
+        try:
+            response = requests.post(f"{SERVER_URL}/save_errors", json={
+                'user_id': self.user_id,
+                'map_file': self.current_file,
+                'errors': errors_data
+            })
+            if response.status_code != 200:
+                messagebox.showerror("Error", f"Failed to save to server: {response.text}")
+        except Exception as e:
+            messagebox.showerror("Error", f"Failed to save to server: {str(e)}")
+
+    def log_action(self, action, details):
+        try:
+            requests.post(f"{SERVER_URL}/log_action", json={
+                'user_id': self.user_id,
+                'map_file': self.current_file or 'unknown',
+                'action': action,
+                'details': details
+            })
+        except:
+            pass  # 静默忽略日志错误
 
     def clear_display(self):
         self.map_display.clear()
@@ -264,7 +310,19 @@ class SpatialQualityChecker:
         self.error_counter = 1  # 清空时重置
         self.selected_error_index = None
 
+    def load_error_file(self):
+        messagebox.showinfo("Info", "Error files are now loaded from server automatically.")
+
+    def delayed_display_errors(self, delay=100):
+        """延迟显示错误，确保地图组件完全初始化"""
+        def display():
+            self.display_errors()
+        self.root.after(delay, display)
+
 if __name__ == "__main__":
-    root = tk.Tk()
-    app = SpatialQualityChecker(root)
-    root.mainloop()
+    def start_app(user_id):
+        root = tk.Tk()
+        app = SpatialQualityChecker(root, user_id)
+        root.mainloop()
+
+    LoginWindow(start_app)

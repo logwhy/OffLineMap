@@ -32,6 +32,10 @@ class MapDisplay:
         else:
             tk.messagebox.showerror("Error", "Unsupported file type!")
 
+        # 显示完成后，通知主应用显示错误标记
+        if hasattr(self, 'main_app'):
+            self.main_app.display_errors()
+
     def display_image(self, file_path):
         self.image = Image.open(file_path)
         self.fig, self.ax = plt.subplots()
@@ -90,19 +94,51 @@ class MapDisplay:
             tk.messagebox.showwarning("Warning", "Please select text to mark as error.")
 
     def mark_error(self, position, error_id):
+        """标记错误位置"""
+        print(f"Marking error {error_id} at position: {position}, type: {type(position)}")  # 详细调试信息
+
+        # 处理位置格式：列表转元组
+        if isinstance(position, list) and len(position) == 2:
+            position = tuple(position)
+            print(f"Converted position to tuple: {position}")
+
         if isinstance(position, tuple) and self.ax:
-            marker = self.ax.plot(position[0], position[1], "ro", markersize=10)[0]
-            self.error_markers.append(marker)
-            self.canvas.draw()
+            # 图像或GeoJSON上的标记
+            try:
+                marker = self.ax.plot(position[0], position[1], "ro", markersize=8, alpha=0.7)[0]
+                # 添加错误ID文本标签
+                text = self.ax.text(position[0], position[1] + 10, str(error_id),
+                                    fontsize=8, color='red', ha='center')
+                self.error_markers.extend([marker, text])
+                print(f"Added visual marker for error {error_id} at {position}")
+            except Exception as e:
+                print(f"Error plotting marker: {e}")
+
         elif isinstance(position, str) and self.text_display:
-            start, end = position.split("-")
-            tag = f"new_error_{error_id}"
-            self.text_display.tag_add(tag, start, end)
-            self.text_display.tag_configure(tag, background="lightcoral")
+            # 文本文件中的标记
+            try:
+                start, end = position.split("-")
+                tag = f"error_{error_id}"
+                self.text_display.tag_add(tag, start, end)
+                self.text_display.tag_configure(tag, background="lightcoral", foreground="black")
+                print(f"Added text marker for error {error_id}")
+            except Exception as e:
+                print(f"Error marking text position: {e}")
 
     def display_errors(self, errors):
+        """显示所有错误标记"""
+        print(f"Displaying {len(errors)} errors on map")  # 调试信息
+
+        # 先清除现有标记
+        self.clear_errors()
+
         for error in errors:
             self.mark_error(error[3], error[0])
+
+        # 如果是图像或GeoJSON，重绘画布
+        if self.canvas and self.fig:
+            self.canvas.draw()
+            print("Canvas redrawn with error markers")  # 调试信息
 
     def highlight_error(self, position):
         # 高亮选中错误位置，例如改变颜色或闪烁
