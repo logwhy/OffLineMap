@@ -10,10 +10,11 @@ import os
 import requests
 
 class SpatialQualityChecker:
-    def __init__(self, root, user_id):
+    def __init__(self, root, user_id,session_token):
         self.root = root
         self.user_id = user_id
         self.root.title("局域网地图数据质量工具")
+        self.session_token = session_token
         self.root.geometry("900x700")
 
         # 使用ttk主题美化
@@ -109,7 +110,15 @@ class SpatialQualityChecker:
     def load_errors_from_server(self):
         try:
             print("Loading errors for map_file:", self.current_file)
-            response = requests.get(f"{SERVER_URL}/load_errors", params={'map_file': self.current_file})
+            response = requests.get(f"{SERVER_URL}/load_errors", params={
+                'user_id': self.user_id,
+                'session_token': self.session_token,
+                'map_file': self.current_file
+            })
+            if response.status_code == 401:  # 会话无效
+                messagebox.showerror("Error", "Session expired. Please login again.")
+                self.root.destroy()
+                return
             print("Response status:", response.status_code, "Content:", response.text)
             if response.status_code == 200:
                 raw_errors = response.json()['errors']
@@ -266,7 +275,6 @@ class SpatialQualityChecker:
         all_errors = self.current_errors + self.errors
         errors_data = []
         for error_id, error_type, error_desc, position in all_errors:
-            # 统一位置格式：如果是元组转换为列表，如果是字符串保持原样
             if isinstance(position, tuple):
                 position_data = [position[0], position[1]]
             else:
@@ -280,10 +288,14 @@ class SpatialQualityChecker:
         try:
             response = requests.post(f"{SERVER_URL}/save_errors", json={
                 'user_id': self.user_id,
+                'session_token': self.session_token,  # 新增
                 'map_file': self.current_file,
                 'errors': errors_data
             })
-            if response.status_code != 200:
+            if response.status_code == 401:  # 会话无效
+                messagebox.showerror("Error", "Session expired. Please login again.")
+                self.root.destroy()
+            elif response.status_code != 200:
                 messagebox.showerror("Error", f"Failed to save to server: {response.text}")
         except Exception as e:
             messagebox.showerror("Error", f"Failed to save to server: {str(e)}")
@@ -319,10 +331,21 @@ class SpatialQualityChecker:
             self.display_errors()
         self.root.after(delay, display)
 
+    def on_closing(self):
+        try:
+            requests.post(f"{SERVER_URL}/logout", json={
+                'user_id': self.user_id,
+                'session_token': self.session_token
+            })
+        except:
+            pass  # 静默处理退出错误
+        self.root.destroy()
+
 if __name__ == "__main__":
-    def start_app(user_id):
+    def start_app(user_id, session_token):
         root = tk.Tk()
-        app = SpatialQualityChecker(root, user_id)
+        app = SpatialQualityChecker(root, user_id, session_token)
+        root.protocol("WM_DELETE_WINDOW", app.on_closing)
         root.mainloop()
 
     LoginWindow(start_app)

@@ -4,8 +4,8 @@ from tkinter import ttk, messagebox
 import requests
 import hashlib
 
-SERVER_URL = 'http://192.168.3.65:5000'  # 修改为实际服务器URL
-
+SERVER_URL = 'http://127.0.0.1:5000'  # 修改为实际服务器URL
+#这里设置的是本地端口，如果是局域网的话要改
 class LoginWindow:
     def __init__(self, on_login_success):
         self.root = tk.Tk()
@@ -42,12 +42,16 @@ class LoginWindow:
         try:
             response = requests.post(f"{SERVER_URL}/login", json={'username': username, 'password': password})
             if response.status_code == 200:
-                user_id = response.json()['user_id']
+                result = response.json()
+                user_id = result['user_id']
+                session_token = result['session_token']  # 获取会话令牌
                 self.root.destroy()
-                self.on_login_success(user_id)
+                self.on_login_success(user_id, session_token)  # 传递会话令牌
+            elif response.status_code == 403:
+                messagebox.showerror("Error", "This account is already logged in from another device.")
             else:
                 error_msg = response.json().get('error', 'Server error')
-                messagebox.showerror("Error", error_msg)  # 显示具体错误
+                messagebox.showerror("Error", error_msg)
         except Exception as e:
             messagebox.showerror("Error", f"Server error: {str(e)}")
 
